@@ -9,8 +9,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-DATA_DIR = Path(os.environ.get("COLDSPAN_DATA", "/data"))
-DB_PATH = DATA_DIR / "coldspan.sqlite3"
+def _data_dir() -> Path:
+    """数据目录运行时读取 COLDSPAN_DATA，便于测试按用例隔离。"""
+    return Path(os.environ.get("COLDSPAN_DATA", "/data"))
+
+
+def _db_path() -> Path:
+    return _data_dir() / "coldspan.sqlite3"
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS lane_zone (
@@ -140,8 +145,8 @@ def now_iso() -> str:
 
 
 def ensure_db() -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(DB_PATH) as conn:
+    _data_dir().mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(_db_path()) as conn:
         conn.executescript(SCHEMA_SQL)
         conn.commit()
 
@@ -149,7 +154,7 @@ def ensure_db() -> None:
 @contextmanager
 def connect() -> Iterator[sqlite3.Connection]:
     ensure_db()
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(_db_path())
     conn.row_factory = sqlite3.Row
     try:
         yield conn
@@ -206,7 +211,7 @@ def fetch_by_box(table: str, box_code: str, limit: int = 20) -> list[dict[str, A
 
 def health_snapshot() -> dict[str, Any]:
     return {
-        "db_path": str(DB_PATH),
+        "db_path": str(_db_path()),
         "counts": {t: count_table(t) for t in BUSINESS_TABLES},
         "audit": count_table("audit_trail"),
         "generated_at": now_iso(),

@@ -90,6 +90,29 @@ def summarize() -> dict[str, Any]:
     return {"title": "交班贯验", "total": len(rows), "by_status": by_status}
 
 
+def occupancy_edges(box_code: str) -> dict[str, Any]:
+    """交班贯验读占用：同一箱的正式收货边与影收影子拆成两套。
+
+    占用边只认唯一一条正式收货；影收影子另册在列，
+    列表不得把两套合成一行冒充齐套。
+    """
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id, lot_no, lane_code, status, actor, created_at FROM intake_lot WHERE box_code=? ORDER BY id",
+            (box_code,),
+        ).fetchall()
+    formal = [dict(r) for r in rows if r["status"] == "正式收货"]
+    shadow = [dict(r) for r in rows if r["status"] != "正式收货"]
+    return {
+        "box_code": box_code,
+        "edge_count": len(formal),
+        "formal": formal,
+        "shadow": shadow,
+        "double_edge": len(formal) > 1,
+        "note": "占用边按正式/影子拆两套读；交班贯验只认唯一正式边，禁止合成一行冒充齐套。",
+    }
+
+
 def assert_business_note() -> str:
     return "交班贯验写口归属本服务；跨表联检须显式调用邻服务，禁止单点冒充齐套。"
 

@@ -11,6 +11,33 @@ def _row(r: Any) -> dict[str, Any]:
     return dict(r)
 
 
+def _assert_formal_allowed(conn: Any, box_code: str, lane_code: str, exclude_id: int | None = None) -> None:
+    """正式收货门闩（同事务联查，调用方须已持有写事务）。
+
+    1. 廊道未启用，禁止正式收货；
+    2. 占用边唯一：同一箱只允许一条正式收货，禁止双席位各写各的占用键。
+    """
+    lane = conn.execute(
+        "SELECT status FROM lane_zone WHERE lane_code=?",
+        (lane_code,),
+    ).fetchone()
+    if lane is None:
+        raise ValueError(f"廊道{lane_code}不存在，禁止正式收货")
+    if str(lane["status"]) != "启用":
+        raise ValueError(f"廊道未启用，禁止正式收货：{lane_code} 当前为{lane['status']}")
+    sql = "SELECT lot_no, lane_code FROM intake_lot WHERE box_code=? AND status='正式收货'"
+    params: list[Any] = [box_code]
+    if exclude_id is not None:
+        sql += " AND id<>?"
+        params.append(exclude_id)
+    sql += " LIMIT 1"
+    dup = conn.execute(sql, params).fetchone()
+    if dup:
+        raise ValueError(
+            f"箱{box_code}已在廊道{dup['lane_code']}留下正式收货（{dup['lot_no']}），占用边唯一，禁止重复占廊"
+        )
+
+
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:
         cur = conn.execute("SELECT * FROM intake_lot ORDER BY id DESC LIMIT ?", (limit,))
@@ -38,6 +65,9 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
         raise ValueError("qty不能为空")
     if data.get("status") in (None, ""):
         raise ValueError("status不能为空")
+    from services.policy import validate_status
+
+    validate_status("intake_lot", str(data["status"]))
     data["qty"] = int(data["qty"])
     data["actor"] = actor
     data["created_at"] = now_iso()
@@ -45,6 +75,10 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     cols = ['lot_no', 'box_code', 'lane_code', 'product_sku', 'qty', 'status', 'actor', 'created_at', 'updated_at']
     values = [data.get(c) for c in cols]
     with connect() as conn:
+        # 同事务联查：启用灯与占用边随写同事务落定，禁止先查后写留出抢道窗口
+        conn.execute("BEGIN IMMEDIATE")
+        if data["status"] == "正式收货":
+            _assert_formal_allowed(conn, str(data["box_code"]), str(data["lane_code"]))
         cur = conn.execute("INSERT INTO intake_lot (lot_no, box_code, lane_code, product_sku, qty, status, actor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", values)
         conn.commit()
         item_id = int(cur.lastrowid)
@@ -64,6 +98,14 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     if not old:
         raise ValueError("记录不存在")
     with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if status == "正式收货":
+            _assert_formal_allowed(
+                conn,
+                str(old.get("box_code")),
+                str(old.get("lane_code")),
+                exclude_id=item_id,
+            )
         conn.execute("UPDATE intake_lot SET status=?, updated_at=? WHERE id=?", (status, now_iso(), item_id))
         conn.commit()
     audit("intake_lot", item_id, "status", transition_note("intake_lot", str(old.get("status")), status), actor)

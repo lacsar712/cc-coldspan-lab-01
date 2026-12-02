@@ -86,6 +86,35 @@ def summarize() -> dict[str, Any]:
     return {"title": "廊道名册", "total": len(rows), "by_status": by_status}
 
 
+def enable_light(lane_code: str) -> dict[str, Any]:
+    """廊道启用灯：停用廊道如实报「禁收」，禁止把停用涂成可收。"""
+    with connect() as conn:
+        r = conn.execute(
+            "SELECT lane_code, zone_name, status FROM lane_zone WHERE lane_code=?",
+            (lane_code,),
+        ).fetchone()
+    if not r:
+        return {
+            "lane_code": lane_code,
+            "zone_name": None,
+            "status": None,
+            "enabled": False,
+            "receivable": False,
+            "light": "无此廊道",
+            "note": "名册无此廊道，禁止正式收货",
+        }
+    enabled = str(r["status"]) == "启用"
+    return {
+        "lane_code": str(r["lane_code"]),
+        "zone_name": str(r["zone_name"]),
+        "status": str(r["status"]),
+        "enabled": enabled,
+        "receivable": enabled,
+        "light": "可收" if enabled else "禁收",
+        "note": "廊道启用，可正式收货" if enabled else "廊道未启用，禁止正式收货",
+    }
+
+
 def assert_business_note() -> str:
     return "廊道名册写口归属本服务；跨表联检须显式调用邻服务，禁止单点冒充齐套。"
 
